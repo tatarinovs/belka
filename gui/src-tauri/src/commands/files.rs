@@ -4,8 +4,9 @@
 use crate::{native, AppState};
 use belka_app::error::AppResult;
 use belka_app::local;
-use belka_app::state::{RemoteItem, RetryFailures};
+use belka_app::state::{DownloadResult, RemoteItem, RetryFailures};
 use belka_app::transfers::{TransferFilter, TransferList};
+use std::path::PathBuf;
 use tauri::State;
 
 #[tauri::command]
@@ -34,8 +35,11 @@ pub async fn download(
     account_id: String,
     items: Vec<RemoteItem>,
     local_dir: String,
-) -> AppResult<usize> {
-    state.download(&account_id, items, &local_dir).await
+    approved_paths: Option<Vec<PathBuf>>,
+) -> AppResult<DownloadResult> {
+    state
+        .download(&account_id, items, &local_dir, approved_paths.unwrap_or_default())
+        .await
 }
 
 #[tauri::command]
@@ -59,15 +63,6 @@ pub async fn cloud_copy(
     state
         .cloud_copy(&account_id, items, &target_account_id, &target_dir)
         .await
-}
-
-#[tauri::command]
-pub fn local_conflicts(
-    state: State<'_, AppState>,
-    dir: String,
-    names: Vec<String>,
-) -> Vec<String> {
-    state.local_conflicts(&dir, names)
 }
 
 #[tauri::command]

@@ -11,6 +11,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import io.github.tatarinovs.belka.BackupWorker
 import io.github.tatarinovs.belka.BuildConfig
+import io.github.tatarinovs.belka.TransferService
 import io.github.tatarinovs.belka.core.Account
 import io.github.tatarinovs.belka.core.AndroidPlatform
 import io.github.tatarinovs.belka.core.BackupTask
@@ -283,6 +284,7 @@ class BelkaViewModel(application: Application) : AndroidViewModel(application) {
     fun onResume() {
         exitRequestedAt = 0L
         checkStorage()
+        TransferService.resume(appCtx)
         kickTransfers()
         if (backupsOpen) refreshBackups()
     }
@@ -586,13 +588,6 @@ class BelkaViewModel(application: Application) : AndroidViewModel(application) {
                         } else {
                             (currentPick as PickMode.Copy).items
                         }
-                        val conflicts = BelkaCore.localConflicts(dir, items.map { it.name })
-                        if (conflicts.isNotEmpty()) {
-                            requestReplaceConfirm(conflicts, "В этой папке") {
-                                executeDownload(srcAccount, items, dir)
-                            }
-                            return@launch
-                        }
                         executeDownload(srcAccount, items, dir)
                     }
 
@@ -647,21 +642,33 @@ class BelkaViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private suspend fun executeCopy(currentPick: PickMode.Copy, acc: Account, dir: String) {
-        val count = BelkaCore.cloudCopy(currentPick.account.id, currentPick.items, acc.id, dir)
+        val count = TransferService.whilePreparing(appCtx) {
+            BelkaCore.cloudCopy(currentPick.account.id, currentPick.items, acc.id, dir)
+        }
         showToast("Копирование: ${plural(count, "файл", "файла", "файлов")}")
         kickTransfers()
         pick = null
     }
 
-    private suspend fun executeDownload(srcAccount: Account, items: List<Entry>, dir: String) {
-        val count = BelkaCore.download(srcAccount.id, items, dir)
-        showToast("Скачивание: ${plural(count, "файл", "файла", "файлов")}")
+    private suspend fun executeDownload(
+        srcAccount: Account, items: List<Entry>, dir: String, approvedPaths: List<String> = emptyList(),
+    ) {
+        val result = TransferService.whilePreparing(appCtx) {
+            BelkaCore.download(srcAccount.id, items, dir, approvedPaths)
+        }
+        if (result.conflicts.isNotEmpty()) {
+            requestReplaceConfirm(result.conflicts, "В этой папке") {
+                executeDownload(srcAccount, items, dir, approvedPaths + result.conflicts)
+            }
+            return
+        }
+        showToast("Скачивание: ${plural(result.count, "файл", "файла", "файлов")}")
         kickTransfers()
         cancelPick()
     }
 
     private suspend fun executeUpload(acc: Account, paths: List<String>, dir: String) {
-        val count = BelkaCore.upload(acc.id, paths, dir)
+        val count = TransferService.whilePreparing(appCtx) { BelkaCore.upload(acc.id, paths, dir) }
         showToast("Загрузка в облако: ${plural(count, "файл", "файла", "файлов")}")
         kickTransfers()
         cancelPick()
@@ -1208,7 +1215,9 @@ class BelkaViewModel(application: Application) : AndroidViewModel(application) {
 
     fun retryTransfer(id: Long) {
         viewModelScope.launch {
-            runCatching { BelkaCore.retryTransfer(id) }.onFailure(::fail)
+            runCatching {
+                TransferService.whilePreparing(appCtx) { BelkaCore.retryTransfer(id) }
+            }.onFailure(::fail)
             kickTransfers()
         }
     }
@@ -1216,7 +1225,7 @@ class BelkaViewModel(application: Application) : AndroidViewModel(application) {
     fun retryFailedTransfers(onMessage: (String, String?) -> Unit) {
         viewModelScope.launch {
             try {
-                val res = BelkaCore.retryFailedTransfers()
+                val res = TransferService.whilePreparing(appCtx) { BelkaCore.retryFailedTransfers() }
                 val msg = "Поставлено на повтор: ${res.retried}"
                 val err = if (res.errors.isNotEmpty()) {
                     "Не удалось повторить: ${res.errors.size}. ${res.errors[0]}"

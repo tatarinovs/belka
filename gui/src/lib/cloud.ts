@@ -1,6 +1,18 @@
 import { api, type Account, type Entry, type Listing } from "./api";
 import { parentPath, splitPath } from "./format";
 
+export async function downloadWithConfirmation(
+  accountId: string, items: Entry[], dir: string, confirm: (paths: string[]) => Promise<boolean>,
+): Promise<number | null> {
+  let approved: string[] = [];
+  for (;;) {
+    const result = await api.download(accountId, items, dir, approved);
+    if (!result.conflicts.length) return result.count;
+    if (!(await confirm(result.conflicts))) return null;
+    approved = [...approved, ...result.conflicts];
+  }
+}
+
 /** `«name»` for one item, or how many there are. */
 export function describe(items: Entry[]): string {
   return items.length === 1 ? `«${items[0].name}»` : `выбранные объекты (${items.length})`;

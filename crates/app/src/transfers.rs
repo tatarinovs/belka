@@ -59,6 +59,8 @@ pub struct Spec {
     pub account_id: String,
     pub account_name: String,
     pub local: PathBuf,
+    /// The user approved replacing this exact download path.
+    pub replace_local: bool,
     pub remote: String,
     /// Known in advance for downloads (from the listing); 0 if unknown.
     pub size: u64,
@@ -382,7 +384,7 @@ impl Transfers {
                         .with_context(|| format!("Failed to create '{}'", dir.display()))?;
                 }
                 provider
-                    .download_file(&spec.remote, &spec.local, progress)
+                    .download_file_with_replace(&spec.remote, &spec.local, progress, spec.replace_local)
                     .await?;
             }
             Direction::Upload => {
@@ -749,6 +751,7 @@ mod tests {
                 account_id: "a".into(),
                 account_name: "A".into(),
                 local: PathBuf::from("x"),
+                replace_local: false,
                 remote: format!("/f{id}"),
                 size: 0,
                 known: None,

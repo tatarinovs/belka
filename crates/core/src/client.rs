@@ -487,7 +487,12 @@ impl PartSink {
         }
     }
 
-    pub async fn commit(mut self, dest: &Path) -> Result<()> {
+    pub async fn commit(self, dest: &Path) -> Result<()> {
+        self.commit_to(dest, true).await
+    }
+
+    /// Commits a complete download, optionally refusing to replace an existing path.
+    pub async fn commit_to(mut self, dest: &Path, replace: bool) -> Result<()> {
         if self.file.is_none() {
             self.reset().await?;
         }
@@ -502,7 +507,7 @@ impl PartSink {
             .with_context(|| format!("Failed to write '{}'", self.path.display()))?;
         drop(file);
         let mut delay = Duration::from_millis(100);
-        let mut result = tokio::fs::rename(&self.path, dest).await;
+        let mut result = move_download(&self.path, dest, replace).await;
         // Antivirus or the search indexer may briefly hold the file that has
         // just been closed.
         for _ in 0..5 {
@@ -510,7 +515,7 @@ impl PartSink {
                 Err(e) if is_transient_lock(e) => {
                     tokio::time::sleep(delay).await;
                     delay *= 2;
-                    result = tokio::fs::rename(&self.path, dest).await;
+                    result = move_download(&self.path, dest, replace).await;
                 }
                 _ => break,
             }
@@ -526,6 +531,71 @@ impl PartSink {
             )
         })
     }
+}
+
+async fn move_download(source: &Path, dest: &Path, replace: bool) -> std::io::Result<()> {
+    if replace {
+        return tokio::fs::rename(source, dest).await;
+    }
+    let (source, dest) = (source.to_path_buf(), dest.to_path_buf());
+    tokio::task::spawn_blocking(move || move_without_replacing(&source, &dest)).await?
+}
+
+#[cfg(windows)]
+fn move_without_replacing(source: &Path, dest: &Path) -> std::io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::MoveFileExW;
+
+    // Canonicalizing the parent supplies the extended Windows path prefix
+    // without requiring the destination to exist.
+    let wide = |path: &Path| -> std::io::Result<Vec<u16>> {
+        let parent = path
+            .parent()
+            .filter(|path| !path.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        let name = path.file_name().ok_or(std::io::ErrorKind::InvalidInput)?;
+        let mut wide: Vec<u16> = std::fs::canonicalize(parent)?
+            .join(name)
+            .as_os_str()
+            .encode_wide()
+            .collect();
+        if wide.contains(&0) {
+            return Err(std::io::ErrorKind::InvalidInput.into());
+        }
+        wide.push(0);
+        Ok(wide)
+    };
+    let (source, dest) = (wide(source)?, wide(dest)?);
+    if unsafe { MoveFileExW(source.as_ptr(), dest.as_ptr(), 0) } == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+#[cfg(any(target_os = "android", target_os = "linux", target_vendor = "apple"))]
+fn move_without_replacing(source: &Path, dest: &Path) -> std::io::Result<()> {
+    use rustix::fs::{renameat_with, RenameFlags, CWD};
+    use rustix::io::Errno;
+
+    match renameat_with(CWD, source, CWD, dest, RenameFlags::NOREPLACE) {
+        Ok(()) => Ok(()),
+        Err(Errno::NOSYS | Errno::INVAL | Errno::OPNOTSUPP) => link_download(source, dest),
+        Err(err) => Err(err.into()),
+    }
+}
+
+#[cfg(not(any(windows, target_os = "android", target_os = "linux", target_vendor = "apple")))]
+fn move_without_replacing(source: &Path, dest: &Path) -> std::io::Result<()> {
+    link_download(source, dest)
+}
+
+#[cfg(not(windows))]
+fn link_download(source: &Path, dest: &Path) -> std::io::Result<()> {
+    std::fs::hard_link(source, dest)?;
+    if let Err(err) = std::fs::remove_file(source) {
+        tracing::warn!("Cannot remove temporary download '{}': {err}", source.display());
+    }
+    Ok(())
 }
 
 /// Access denied, sharing or lock violation: on Windows these mean another

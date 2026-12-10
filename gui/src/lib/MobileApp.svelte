@@ -22,7 +22,7 @@
   import { baseName, formatBytes, formatDate, parentPath, plural } from "$lib/format";
   import { ANDROID_DOWNLOADS } from "$lib/platform";
   import { accounts as accountStore } from "$lib/accounts.svelte";
-  import { cloudListing as listCloud, describe } from "$lib/cloud";
+  import { cloudListing as listCloud, describe, downloadWithConfirmation } from "$lib/cloud";
   import { remember as rememberKey, stored as storedKey } from "$lib/storage";
   import { providerDef } from "$lib/providers";
   import { transfers } from "$lib/transfers.svelte";
@@ -361,9 +361,9 @@
         return;
       }
       if (current.kind === "download" || current.kind === "copy") {
-        const conflicts = await api.localConflicts(dir, current.items.map((e) => e.name));
-        if (conflicts.length && !(await confirmReplace(conflicts, "В этой папке"))) return;
-        const count = await api.download(current.account.id, current.items, dir);
+        const count = await downloadWithConfirmation(current.account.id, current.items, dir,
+          (paths) => confirmReplace(paths, "В этой папке"));
+        if (count === null) return;
         showToast(`Скачивание: ${plural(count, "файл", "файла", "файлов")}`);
       } else {
         if (!account) return;

@@ -35,8 +35,8 @@ test.beforeEach(async ({ page }) => {
             crumbs: [], entries: entries(args.path),
           };
           case "cloud_copy": case "download": case "upload":
-            state.calls.push({ command, ...args }); return 1;
-          case "local_conflicts": return [];
+            state.calls.push({ command, ...args });
+            return command === "download" ? { count: 1, conflicts: [] } : 1;
           case "plugin:dialog|message": return "Заменить";
           case "storage_access": return true;
           case "check_update": case "cloud_quota": return null;

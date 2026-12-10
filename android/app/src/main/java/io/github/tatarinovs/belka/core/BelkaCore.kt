@@ -230,10 +230,16 @@ object BelkaCore {
         val accountId: String,
         val items: List<RemoteItemArg>,
         val localDir: String,
+        val approvedPaths: List<String>,
     )
 
-    suspend fun download(accountId: String, items: List<Entry>, localDir: String): Int =
-        invoke("download", DownloadArgs(accountId, items.map { it.toRemoteArg() }, localDir))
+    @Serializable
+    data class DownloadResult(val count: Int, val conflicts: List<String>)
+
+    suspend fun download(
+        accountId: String, items: List<Entry>, localDir: String, approvedPaths: List<String>,
+    ): DownloadResult =
+        invoke("download", DownloadArgs(accountId, items.map { it.toRemoteArg() }, localDir, approvedPaths))
 
     @Serializable
     private data class UploadArgs(
@@ -262,12 +268,6 @@ object BelkaCore {
         "cloud_copy",
         CloudCopyArgs(accountId, items.map { it.toRemoteArg() }, targetAccountId, targetDir),
     )
-
-    @Serializable
-    private data class ConflictsArgs(val dir: String, val names: List<String>)
-
-    suspend fun localConflicts(dir: String, names: List<String>): List<String> =
-        invoke("local_conflicts", ConflictsArgs(dir, names))
 
     @Serializable
     private data class PathArgs(val path: String)

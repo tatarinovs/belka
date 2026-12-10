@@ -241,13 +241,13 @@ export const api = {
   cloudQuota: (accountId: string, path: string) =>
     invoke<Quota | null>("cloud_quota", { accountId, path }),
 
-  /** Resolves to the number of queued files. Files the folder already has
-   * with the same content are not downloaded again. */
-  download: (accountId: string, items: Entry[], localDir: string) =>
-    invoke<number>("download", {
+  /** Returns the exact paths needing confirmation before any jobs are queued. */
+  download: (accountId: string, items: Entry[], localDir: string, approvedPaths?: string[]) =>
+    invoke<{ count: number; conflicts: string[] }>("download", {
       accountId,
       items: items.map(({ path, is_dir, size, modified, md5 }) => ({ path, is_dir, size, modified, md5 })),
       localDir,
+      approvedPaths,
     }),
   /** Copies cloud items into a folder of the same or another cloud.
    * Resolves to the number of queued files. */
@@ -263,8 +263,6 @@ export const api = {
     invoke<number>("upload", { accountId, localPaths, remoteDir }),
   /** The empty path is the virtual "This PC" root. */
   listLocal: (path: string) => invoke<Listing>("list_local", { path }),
-  localConflicts: (dir: string, names: string[]) =>
-    invoke<string[]>("local_conflicts", { dir, names }),
 
   cloudMkdir: (accountId: string, parent: string, name: string) =>
     invoke<string>("cloud_mkdir", { accountId, parent, name }),

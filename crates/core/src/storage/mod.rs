@@ -200,9 +200,20 @@ pub trait StorageProvider: Send + Sync {
         local_path: &Path,
         progress: &Progress,
     ) -> Result<u64> {
+        self.download_file_with_replace(remote_path, local_path, progress, true)
+            .await
+    }
+
+    async fn download_file_with_replace(
+        &self,
+        remote_path: &str,
+        local_path: &Path,
+        progress: &Progress,
+        replace: bool,
+    ) -> Result<u64> {
         let mut part = PartSink::new(local_path);
         let size = self.download_to(remote_path, &mut part, progress).await?;
-        part.commit(local_path).await?;
+        part.commit_to(local_path, replace).await?;
         Ok(size)
     }
 

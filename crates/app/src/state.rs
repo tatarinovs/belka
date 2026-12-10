@@ -106,6 +106,12 @@ impl RemoteItem {
 }
 
 #[derive(Serialize)]
+pub struct DownloadResult {
+    pub count: usize,
+    pub conflicts: Vec<PathBuf>,
+}
+
+#[derive(Serialize)]
 pub struct RetryFailures {
     pub retried: usize,
     pub errors: Vec<String>,
@@ -552,16 +558,28 @@ impl AppCore {
         account_id: &str,
         items: Vec<RemoteItem>,
         local_dir: &str,
-    ) -> AppResult<usize> {
+        approved_paths: Vec<PathBuf>,
+    ) -> AppResult<DownloadResult> {
         let provider = self.provider(account_id)?;
         let account_name = self.account(account_id)?.name;
-        let files = expand_download(&*provider, items, Path::new(local_dir)).await?;
-        let count = files.len();
-        for (remote, local) in files {
+        let plan = expand_download(&*provider, items, Path::new(local_dir)).await?;
+        let approved: HashSet<PathBuf> = approved_paths.into_iter().collect();
+        let conflicts = plan.conflicts(&approved).await?;
+        if !conflicts.is_empty() {
+            return Ok(DownloadResult { count: 0, conflicts });
+        }
+        for dir in plan.dirs {
+            tokio::fs::create_dir_all(&dir)
+                .await
+                .with_context(|| format!("Failed to create '{}'", dir.display()))?;
+        }
+        let count = plan.files.len();
+        for (remote, local) in plan.files {
             let spec = Spec {
                 direction: Direction::Download,
                 account_id: account_id.to_string(),
                 account_name: account_name.clone(),
+                replace_local: approved.contains(&local),
                 local,
                 remote: remote.path.clone(),
                 size: remote.size,
@@ -570,7 +588,7 @@ impl AppCore {
             };
             self.transfers.enqueue(spec, provider.clone());
         }
-        Ok(count)
+        Ok(DownloadResult { count, conflicts })
     }
 
     pub async fn upload(
@@ -602,6 +620,7 @@ impl AppCore {
                 direction: Direction::Upload,
                 account_id: account_id.to_string(),
                 account_name: account_name.clone(),
+                replace_local: false,
                 local,
                 known: existing.remove(&remote),
                 remote,
@@ -644,6 +663,7 @@ impl AppCore {
                 direction: Direction::Copy,
                 account_id: target_account_id.to_string(),
                 account_name: target_name.clone(),
+                replace_local: false,
                 local: PathBuf::new(),
                 known: existing.remove(&to),
                 remote: to,
@@ -658,13 +678,6 @@ impl AppCore {
                 .enqueue_copy(spec, target.clone(), source.clone());
         }
         Ok(count)
-    }
-
-    pub fn local_conflicts(&self, dir: &str, names: Vec<String>) -> Vec<String> {
-        names
-            .into_iter()
-            .filter(|name| Path::new(dir).join(sanitize_file_name(name)).exists())
-            .collect()
     }
 
     pub async fn list_local(&self, path: String, places: Vec<Place>) -> AppResult<LocalListing> {
@@ -871,12 +884,33 @@ fn is_newer(candidate: &str, current: &str) -> bool {
 
 /// Lists every file under the selected items, mapping cloud names to safe
 /// local names. Folders are created locally right away, so empty ones survive.
+#[derive(Default)]
+struct DownloadPlan {
+    files: Vec<(RemoteFileInfo, PathBuf)>,
+    dirs: Vec<PathBuf>,
+}
+
+impl DownloadPlan {
+    async fn conflicts(&self, approved: &HashSet<PathBuf>) -> Result<Vec<PathBuf>> {
+        let mut conflicts = Vec::new();
+        for (_, path) in &self.files {
+            match tokio::fs::symlink_metadata(path).await {
+                Ok(_) if !approved.contains(path) => conflicts.push(path.clone()),
+                Ok(_) => {}
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                Err(err) => return Err(err).with_context(|| format!("Cannot check '{}'", path.display())),
+            }
+        }
+        Ok(conflicts)
+    }
+}
+
 async fn expand_download(
     provider: &dyn StorageProvider,
     items: Vec<RemoteItem>,
     local_dir: &Path,
-) -> Result<Vec<(RemoteFileInfo, PathBuf)>> {
-    let mut files = Vec::new();
+) -> Result<DownloadPlan> {
+    let mut plan = DownloadPlan::default();
     let mut taken = HashSet::new();
     let mut level = Vec::new();
     for item in items {
@@ -885,15 +919,10 @@ async fn expand_download(
         if item.is_dir {
             level.push((item.path, local));
         } else {
-            files.push((item, local));
+            plan.files.push((item, local));
         }
     }
     while !level.is_empty() {
-        for (_, local) in &level {
-            tokio::fs::create_dir_all(local)
-                .await
-                .with_context(|| format!("Failed to create '{}'", local.display()))?;
-        }
         let remotes: Vec<String> = level.iter().map(|(remote, _)| remote.clone()).collect();
         let listings: Vec<Result<Vec<RemoteFileInfo>>> = fstream::iter(remotes)
             .map(|remote| async move { provider.list_dir(&remote).await })
@@ -902,18 +931,23 @@ async fn expand_download(
             .await;
         let mut next = Vec::new();
         for ((_, local), listing) in level.iter().zip(listings) {
-            for entry in listing? {
+            let mut entries = listing?;
+            // Providers can return a folder in a different order between
+            // the conflict check and the confirmed attempt.
+            entries.sort_by(|left, right| left.path.cmp(&right.path));
+            for entry in entries {
                 let path = unique_path(local.join(sanitize_file_name(&entry.name)), &mut taken);
                 if entry.is_dir {
                     next.push((entry.path, path));
                 } else {
-                    files.push((entry, path));
+                    plan.files.push((entry, path));
                 }
             }
         }
+        plan.dirs.extend(level.into_iter().map(|(_, local)| local));
         level = next;
     }
-    Ok(files)
+    Ok(plan)
 }
 
 /// The cloud files already at the targets of `files`, so that identical
@@ -1138,6 +1172,38 @@ mod tests {
         let remotes: Vec<&str> = files.iter().map(|(_, r)| r.as_str()).collect();
         assert_eq!(remotes, ["/Backup/note.txt", "/Backup/photos/2024/a.jpg"]);
         assert_eq!(empty, ["/Backup/photos/empty"]);
+    }
+
+    #[tokio::test]
+    async fn download_conflicts_match_the_final_numbered_paths() {
+        let provider = ProviderConfig::Webdav {
+            url: "http://127.0.0.1:1".into(),
+            user: String::new(),
+            password: String::new(),
+            etag_is_md5: false,
+        }
+        .build()
+        .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let numbered = dir.path().join("a_b (2).txt");
+        std::fs::write(&numbered, b"local").unwrap();
+        let items = ["/a:b.txt", "/a?b.txt"]
+            .into_iter()
+            .map(|path| RemoteItem {
+                path: path.into(),
+                is_dir: false,
+                size: 1,
+                md5: None,
+                modified: None,
+            })
+            .collect();
+        let plan = expand_download(&*provider, items, dir.path()).await.unwrap();
+        let mut approved = HashSet::new();
+        assert_eq!(plan.conflicts(&approved).await.unwrap(), [numbered.clone()]);
+        approved.insert(numbered);
+        let first = dir.path().join("a_b.txt");
+        std::fs::write(&first, b"another local file").unwrap();
+        assert_eq!(plan.conflicts(&approved).await.unwrap(), [first]);
     }
 
     #[test]

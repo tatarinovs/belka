@@ -12,11 +12,14 @@ test.beforeEach(async ({ page }) => {
     const state = window as unknown as Record<string, unknown>;
     state.__pendingListings = 0;
     state.__copies = [];
+    state.__dialogs = [];
+    state.__transferDone = false;
+    const transferNavigation = location.search.includes("transfer-navigation");
     state.__TAURI_INTERNALS__ = {
       metadata: { currentWindow: { label: "main" }, currentWebview: { label: "main" } },
       transformCallback: () => 1,
       unregisterCallback: () => {},
-      invoke: async (command: string, args: { path?: string } = {}) => {
+      invoke: async (command: string, args: { path?: string; approvedPaths?: string[] } = {}) => {
         switch (command) {
           case "load_ui_state": return {
             "desktop.locations": JSON.stringify([
@@ -33,7 +36,9 @@ test.beforeEach(async ({ page }) => {
             state.__pendingListings = Number(state.__pendingListings) + 1;
             try {
               // Leave time to interact with the other pane during a request.
-              if (args.path?.includes("Folder")) await new Promise((resolve) => setTimeout(resolve, 500));
+              if (transferNavigation && args.path === "/Folder") {
+                await new Promise<void>((resolve) => { state.__openFolder = resolve; });
+              } else if (args.path?.includes("Folder")) await new Promise((resolve) => setTimeout(resolve, 500));
               return entries(args.path ?? "/");
             } finally {
               state.__pendingListings = Number(state.__pendingListings) - 1;
@@ -47,10 +52,25 @@ test.beforeEach(async ({ page }) => {
             entries: args.path ? entries(args.path) : [{ name: "Local disk", path: "/Folder", is_dir: true, size: 0, modified: null, icon: "drive" }],
           };
           case "cloud_copy": case "download": case "upload":
-            (state.__copies as unknown[]).push({ command, ...args }); return 1;
-          case "local_conflicts": return [];
-          case "plugin:dialog|message": return "Заменить";
-          case "list_transfers": return { items: [], counts: { queued: 0, running: 0, done: 0, failed: 0, cancelled: 0 } };
+            (state.__copies as unknown[]).push({ command, ...args });
+            if (command !== "download") return 1;
+            const conflicts = (state.__downloadConflicts as string[] | undefined ?? [])
+              .filter(path => !args.approvedPaths?.includes(path));
+            return { count: conflicts.length ? 0 : 1, conflicts };
+          case "plugin:dialog|message":
+            (state.__dialogs as unknown[]).push(args);
+            return state.__dialogAnswer ?? "Заменить";
+          case "list_transfers": {
+            const done = Boolean(state.__transferDone);
+            const active = transferNavigation && !done;
+            return {
+              items: transferNavigation ? [{
+                id: 1, direction: "upload", account_id: "one", account_name: "Disk One", remote_dir: "/",
+                name: "test.txt", state: done ? "done" : "running", total: 10, done: done ? 10 : 0,
+              }] : [],
+              counts: { queued: 0, running: active ? 1 : 0, done: done ? 1 : 0, failed: 0, cancelled: 0 },
+            };
+          }
           case "cloud_quota": return null;
           case "get_desktop_settings": return { windows: true, close_to_tray: false, autostart: false };
           case "plugin:app|version": return "1.3.1";
@@ -339,4 +359,39 @@ test("cloud download and upload work with the local pane on the left", async ({ 
     { command: "upload" },
     { command: "download", accountId: "two", localDir: "/Folder", items: [{ path: "/Beta.txt" }] },
   ]);
+});
+
+test("the download dialog confirms the exact paths reported by the backend", async ({ page }) => {
+  await page.keyboard.press("Alt+F2");
+  await page.getByRole("menuitem", { name: "Local disk", exact: true }).click();
+  await expect(pane(page, "right").locator('.row[data-path="/Folder/Alpha.txt"]')).toBeVisible();
+  const conflict = "/Folder/nested/a_b (2).txt";
+  await page.evaluate(path => { Object.assign(window, { __downloadConflicts: [path] }); }, conflict);
+  await pane(page).locator('.row[data-path="cloud://one/Beta.txt"]').click();
+  await page.keyboard.press("F5");
+  const calls = () => page.evaluate(() => (window as unknown as { __copies: unknown[] }).__copies);
+  await expect.poll(calls).toMatchObject([
+    { command: "download", approvedPaths: [] },
+    { command: "download", approvedPaths: [conflict] },
+  ]);
+  const messages = await page.evaluate(() => (window as unknown as { __dialogs: { message: string }[] }).__dialogs);
+  expect(messages).toHaveLength(1);
+  expect(messages[0].message).toContain(conflict);
+});
+
+test("completing a transfer does not cancel navigation to a slow folder", async ({ page }) => {
+  await page.goto("/?transfer-navigation");
+  const left = pane(page, "left");
+  await left.locator('.row[data-path="cloud://one/"]').dblclick();
+  await left.locator('.row[data-path="cloud://one/Folder"]').dblclick();
+  await page.waitForFunction(() => typeof Reflect.get(window, "__openFolder") === "function");
+  await page.evaluate(() => { Reflect.set(window, "__transferDone", true); });
+  // Hold the listing past the queue poll and the debounced refresh.
+  await expect(page.getByText("test.txt", { exact: true })).toBeVisible();
+  await page.waitForFunction(() => Reflect.get(window, "__pendingListings") === 1);
+  await page.evaluate(async () => {
+    await new Promise(resolve => setTimeout(resolve, 1100));
+    Reflect.get(window, "__openFolder")();
+  });
+  await expect(left.locator('.row[data-path="cloud://one/Folder/Alpha.txt"]')).toBeVisible();
 });

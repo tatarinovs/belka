@@ -17,8 +17,28 @@ mod probes {
         let dest = dir.path().join(format!("{}.bin", "a".repeat(240)));
         let mut part = PartSink::new(&dest);
         part.write(b"complete").await.unwrap();
-        part.commit(&dest).await.unwrap();
+        part.commit_to(&dest, false).await.unwrap();
         assert_eq!(std::fs::read(dest).unwrap(), b"complete");
+    }
+
+    #[tokio::test]
+    async fn download_commit_preserves_a_file_created_after_queueing() {
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join("download.txt");
+        let mut part = PartSink::new(&dest);
+        part.write(b"remote").await.unwrap();
+        std::fs::write(&dest, b"local").unwrap();
+
+        assert!(part.commit_to(&dest, false).await.is_err());
+        assert_eq!(std::fs::read(&dest).unwrap(), b"local");
+        assert!(std::fs::read_dir(dir.path())
+            .unwrap()
+            .any(|entry| std::fs::read(entry.unwrap().path()).unwrap() == b"remote"));
+
+        let mut approved = PartSink::new(&dest);
+        approved.write(b"approved").await.unwrap();
+        approved.commit_to(&dest, true).await.unwrap();
+        assert_eq!(std::fs::read(&dest).unwrap(), b"approved");
     }
 
     #[tokio::test]

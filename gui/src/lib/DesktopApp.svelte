@@ -5,7 +5,7 @@
   import { revealItemInDir } from "@tauri-apps/plugin-opener";
   import { api, errorText, newBackupTask, type Account, type BackupTask, type Entry } from "$lib/api";
   import { accounts as accountStore } from "$lib/accounts.svelte";
-  import { describe } from "$lib/cloud";
+  import { describe, downloadWithConfirmation } from "$lib/cloud";
   import { explainError } from "$lib/errors";
   import { remember, stored } from "$lib/storage";
   import { showWhenDrawn } from "$lib/startup";
@@ -209,13 +209,15 @@
     const destination = target.path;
     const targetEntries = pane(targetSide)?.getEntries() ?? [];
     await run("Подготовка копирования…", async () => {
-      const existing = new Set(targetEntries.map((e) => e.name.toLowerCase()));
-      const conflicts = target.kind === "local" ? await api.localConflicts(destination, items.map((e) => e.name)) :
-        items.map((e) => e.name).filter((name) => existing.has(name.toLowerCase()));
-      if (conflicts.length && !(await confirmReplace(conflicts))) return;
-      if (source.kind === "cloud" && target.kind === "cloud") await api.cloudCopy(source.account, items, target.account, destination);
-      else if (source.kind === "cloud") await api.download(source.account, items, destination);
-      else if (target.kind === "cloud") await api.upload(target.account, items.map((e) => e.path), destination);
+      if (target.kind === "local" && source.kind === "cloud") {
+        if (await downloadWithConfirmation(source.account, items, destination, confirmReplace) === null) return;
+      } else if (target.kind === "cloud") {
+        const existing = new Set(targetEntries.map((e) => e.name.toLowerCase()));
+        const conflicts = items.map((e) => e.name).filter((name) => existing.has(name.toLowerCase()));
+        if (conflicts.length && !(await confirmReplace(conflicts))) return;
+        if (source.kind === "cloud") await api.cloudCopy(source.account, items, target.account, destination);
+        else await api.upload(target.account, items.map((e) => e.path), destination);
+      }
       transfers.kick();
     });
   }
@@ -320,8 +322,15 @@
 
   const reloadTimers: Partial<Record<Side, ReturnType<typeof setTimeout>>> = {};
   function reloadSoon(side: Side) {
+    const view = pane(side);
+    if (!view) return;
+    const path = view.getPath();
     clearTimeout(reloadTimers[side]);
-    reloadTimers[side] = setTimeout(() => { void pane(side)?.reload(); quotaVersion++; }, 500);
+    reloadTimers[side] = setTimeout(() => {
+      if (view !== pane(side) || path !== view.getPath()) return;
+      view.reloadAfterTransfer(path);
+      quotaVersion++;
+    }, 500);
   }
   function isInside(file: string, dir: string) {
     const norm = (p: string) => p.replace(/[\\/]+$/, "").toLowerCase();

@@ -10,10 +10,15 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
+import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import io.github.tatarinovs.belka.core.AndroidPlatform
+import io.github.tatarinovs.belka.core.BelkaCore
 import io.github.tatarinovs.belka.core.TransferActivity
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 /**
  * A foreground service that shows the transfer progress: while it runs,
@@ -26,35 +31,88 @@ class TransferService : Service() {
         private const val CHANNEL = "transfers"
         private const val NOTIFICATION_ID = 1
 
-        @Volatile
-        private var running = false
-
-        @Volatile
+        // The activity, poller and service callbacks all update this on the main thread.
+        private var service: TransferService? = null
+        private var startRequested = false
         private var last = TransferActivity()
+        private var preparing = 0
+        private var actionVersion = 0
+        private var awaitingSnapshot = false
 
-        private fun needed(args: TransferActivity) = args.active > 0 || args.player.isNotEmpty()
+        private fun needed() =
+            preparing > 0 || awaitingSnapshot || last.active > 0 || last.player.isNotEmpty()
+
+        private fun actionChanged() {
+            actionVersion++
+            awaitingSnapshot = true
+        }
+
+        /** Reserve foreground execution while preparing a user-initiated transfer. */
+        suspend fun <T> whilePreparing(context: Context, action: suspend () -> T): T {
+            preparing++
+            actionChanged()
+            try {
+                AndroidPlatform.askNotifications()
+                requestStart(context)
+                return action()
+            } finally {
+                preparing--
+                actionChanged()
+            }
+        }
 
         /**
          * Starts the service for an external player before the player takes
          * the screen: an app in the background may not start one.
          */
         fun playing(context: Context, name: String) {
-            update(context, last.copy(player = name))
+            last = last.copy(player = name)
+            actionChanged()
+            service?.refreshNotification()
+            requestStart(context)
         }
 
-        fun update(context: Context, args: TransferActivity) {
-            last = args
-            if (args.active > 0) AndroidPlatform.askNotifications()
-            if (!needed(args)) {
-                if (running) context.stopService(Intent(context, TransferService::class.java))
-                return
-            }
-            if (running) {
-                context.getSystemService(NotificationManager::class.java)
-                    .notify(NOTIFICATION_ID, build(context, args))
-            } else {
+        fun resume(context: Context) {
+            if (needed()) requestStart(context)
+        }
+
+        private fun requestStart(context: Context) {
+            if (service != null || startRequested) return
+            startRequested = tryForeground {
                 ContextCompat.startForegroundService(context, Intent(context, TransferService::class.java))
             }
+        }
+
+        suspend fun poll() {
+            val version = actionVersion
+            val activity = try {
+                withContext(Dispatchers.IO) { BelkaCore.transferActivityBlocking() }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w("BelkaTransfers", "Cannot read transfer activity", e)
+                return
+            }
+            // A snapshot taken before enqueueing must not stop a newly started service.
+            if (version != actionVersion) return
+            val changed = activity != last
+            last = activity
+            awaitingSnapshot = false
+            val running = service ?: return
+            if (!needed()) running.stopTransferService()
+            else if (changed) running.refreshNotification()
+        }
+
+        private inline fun tryForeground(action: () -> Unit): Boolean {
+            try {
+                action()
+                return true
+            } catch (e: IllegalStateException) {
+                Log.w("BelkaTransfers", "Foreground execution is currently unavailable", e)
+            } catch (e: SecurityException) {
+                Log.w("BelkaTransfers", "Foreground execution was denied", e)
+            }
+            return false
         }
 
         private fun ensureChannel(context: Context) {
@@ -75,7 +133,7 @@ class TransferService : Service() {
                 Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
                 PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
             )
-            if (args.active == 0) {
+            if (args.active == 0 && args.player.isNotEmpty()) {
                 return NotificationCompat.Builder(context, CHANNEL)
                     .setSmallIcon(android.R.drawable.ic_media_play)
                     .setContentTitle("Воспроизведение в плеере")
@@ -87,6 +145,7 @@ class TransferService : Service() {
                     .build()
             }
             val title = when {
+                args.active == 0 -> "Подготовка передачи…"
                 args.uploads == args.active -> "Загрузка в облако: ${args.active}"
                 args.uploads == 0 -> "Скачивание: ${args.active}"
                 else -> "Передача файлов: ${args.active}"
@@ -113,25 +172,40 @@ class TransferService : Service() {
 
     override fun onBind(intent: Intent?): IBinder? = null
 
-    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        val notification = build(this, last)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
-        } else {
-            startForeground(NOTIFICATION_ID, notification)
+    private fun refreshNotification() {
+        try {
+            getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, build(this, last))
+        } catch (e: SecurityException) {
+            Log.w("BelkaTransfers", "Transfer notification was denied", e)
         }
-        running = true
-        if (!needed(last)) stopSelf()
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        startRequested = false
+        val notification = build(this, last)
+        val started = tryForeground {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+            } else {
+                startForeground(NOTIFICATION_ID, notification)
+            }
+        }
+        if (started) service = this
+        if (!started || !needed()) stopTransferService()
         return START_NOT_STICKY
     }
 
+    private fun stopTransferService() {
+        if (service === this) service = null
+        stopSelf()
+    }
+
     override fun onDestroy() {
-        running = false
+        if (service === this) service = null
         super.onDestroy()
     }
 
-    /** Android 15 limits data sync services; the transfers go on until it kills the app. */
     override fun onTimeout(startId: Int, fgsType: Int) {
-        stopSelf()
+        stopTransferService()
     }
 }

@@ -361,6 +361,7 @@ dependencies = [
  "percent-encoding",
  "quick-xml 0.42.0",
  "reqwest 0.12.28",
+ "rustix",
  "scrypt",
  "serde",
  "serde_json",
@@ -369,6 +370,7 @@ dependencies = [
  "tokio",
  "tracing",
  "url",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

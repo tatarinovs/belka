@@ -173,7 +173,6 @@ pub fn run() {
             commands::files::download,
             commands::files::upload,
             commands::files::cloud_copy,
-            commands::files::local_conflicts,
             commands::files::list_local,
             commands::files::local_open,
             commands::files::local_mkdir,

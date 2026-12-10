@@ -177,6 +177,7 @@
 
   /** Responses for a folder the user has already left are dropped. */
   let requestSeq = 0;
+  let deferredReload: string | null = null;
 
   const path = $derived(listing?.path ?? initialPath);
   const entries = $derived(listing?.entries ?? []);
@@ -268,10 +269,18 @@
       const row = grid?.querySelector(`[data-path="${CSS.escape(focus[0])}"]`);
       row?.scrollIntoView({ block: "nearest" });
     }
+    const reloadPath = deferredReload;
+    deferredReload = null;
+    if (reloadPath === path && !error) reloadAfterTransfer(reloadPath);
   }
 
   export function reload() {
     return navigate(path);
+  }
+
+  export function reloadAfterTransfer(target: string) {
+    if (loading) deferredReload = target;
+    else if (target === path) void reload();
   }
 
   export function getPath() {

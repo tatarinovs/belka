@@ -384,9 +384,13 @@ fn dispatch(method: &str, args_json: &str) -> String {
                 account_id: String,
                 items: Vec<RemoteItem>,
                 local_dir: String,
+                #[serde(default)]
+                approved_paths: Vec<std::path::PathBuf>,
             }
             match parse_args::<Args>(args_json) {
-                Ok(a) => wrap(rt.block_on(core.download(&a.account_id, a.items, &a.local_dir))),
+                Ok(a) => wrap(rt.block_on(core.download(
+                    &a.account_id, a.items, &a.local_dir, a.approved_paths,
+                ))),
                 Err(e) => err_json(&format!("{e:#}")),
             }
         }
@@ -419,17 +423,6 @@ fn dispatch(method: &str, args_json: &str) -> String {
                     &a.target_account_id,
                     &a.target_dir,
                 ))),
-                Err(e) => err_json(&format!("{e:#}")),
-            }
-        }
-        "local_conflicts" => {
-            #[derive(Deserialize)]
-            struct Args {
-                dir: String,
-                names: Vec<String>,
-            }
-            match parse_args::<Args>(args_json) {
-                Ok(a) => ok_json(core.local_conflicts(&a.dir, a.names)),
                 Err(e) => err_json(&format!("{e:#}")),
             }
         }
