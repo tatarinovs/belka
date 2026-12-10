@@ -361,6 +361,21 @@ test("cloud download and upload work with the local pane on the left", async ({ 
   ]);
 });
 
+test("bottom commands follow the active pane and its selection", async ({ page }) => {
+  const commands = page.getByRole("group", { name: "Команды файловых панелей" });
+  const rename = commands.getByRole("button", { name: "F2 Переименовать", exact: true });
+  await expect(rename).toBeDisabled();
+  await pane(page).locator('.row[data-path="cloud://one/Beta.txt"]').click();
+  await rename.click();
+  await expect(pane(page).locator("input.rename")).toBeFocused();
+  await page.keyboard.press("Escape");
+  await commands.getByRole("button", { name: "Tab Другая панель", exact: true }).click();
+  await expect(grid(page, "right")).toBeFocused();
+  await expect(commands.getByRole("button", { name: "F7 Новая папка", exact: true })).toBeDisabled();
+  await commands.getByRole("button", { name: "Alt+F2 Правый диск", exact: true }).click();
+  await expect(page.getByRole("menuitem", { name: "Disk Two", exact: true })).toBeVisible();
+});
+
 test("the download dialog confirms the exact paths reported by the backend", async ({ page }) => {
   await page.keyboard.press("Alt+F2");
   await page.getByRole("menuitem", { name: "Local disk", exact: true }).click();

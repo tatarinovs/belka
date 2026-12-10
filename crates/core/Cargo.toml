@@ -24,8 +24,8 @@ md-5 = "0.10"
 sha2 = "0.10"
 hmac = "0.12"
 hex = "0.4"
-base64 = "0.22"
-getrandom = "0.3"
+base64 = "0.23"
+getrandom = "0.4"
 # rclone crypt format
 scrypt = { version = "0.11", default-features = false }
 crypto_secretbox = "0.1"
@@ -41,7 +41,9 @@ windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem"] }
 rustix = { version = "1.1", features = ["fs"] }
 
 [target.'cfg(not(windows))'.dependencies]
-reqwest = { workspace = true, features = ["rustls-tls"] }
+reqwest = { workspace = true, features = ["rustls-no-provider"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+webpki-root-certs = "1"
 
 [dev-dependencies]
 tempfile = "3"

@@ -34,6 +34,7 @@ cargo build --release
 if errorlevel 1 goto ERR_BUILD_EXE
 
 copy /Y "target\release\belka.exe" "dist\belka.exe" >nul
+if errorlevel 1 goto ERR_BUILD_EXE
 echo [OK] Windows binary ready: dist\belka.exe
 
 if "%TARGET_MODE%"=="exe" goto ALL_DONE
@@ -49,23 +50,22 @@ echo ===================================================================
 where npm >nul 2>nul
 if errorlevel 1 goto ERR_NO_NPM
 
-if exist "gui\node_modules" goto GUI_DEPS_OK
-echo [*] Installing frontend dependencies...
+echo [*] Synchronizing frontend dependencies...
 pushd gui
-call npm ci
-set NPM_ERR=%errorlevel%
-popd
-if not "%NPM_ERR%"=="0" goto ERR_BUILD_GUI
-
-:GUI_DEPS_OK
-pushd gui
+call npm install --no-audit --no-fund
+if not "%errorlevel%"=="0" (
+    popd
+    goto ERR_BUILD_GUI
+)
 call npm run tauri -- build --bundles nsis
 set GUI_ERR=%errorlevel%
 popd
 if not "%GUI_ERR%"=="0" goto ERR_BUILD_GUI
 
 copy /Y "target\release\belka-gui.exe" "dist\belka-gui.exe" >nul
+if errorlevel 1 goto ERR_BUILD_GUI
 copy /Y "target\release\bundle\nsis\*-setup.exe" "dist\" >nul
+if errorlevel 1 goto ERR_BUILD_GUI
 echo [OK] GUI ready: dist\belka-gui.exe and installer
 
 if "%TARGET_MODE%"=="gui" goto ALL_DONE
@@ -90,7 +90,8 @@ if errorlevel 1 goto ERR_INSTALL_ZIGBUILD
 if "%TARGET_MODE%"=="arm64" goto BUILD_ARM64
 
 echo [*] Checking Rust target x86_64-unknown-linux-musl...
-rustup target add x86_64-unknown-linux-musl >nul 2>nul
+rustup target add x86_64-unknown-linux-musl
+if errorlevel 1 goto ERR_BUILD_LINUX
 
 echo.
 echo ===================================================================
@@ -100,13 +101,15 @@ cargo zigbuild --release --target x86_64-unknown-linux-musl
 if errorlevel 1 goto ERR_BUILD_LINUX
 
 copy /Y "target\x86_64-unknown-linux-musl\release\belka" "dist\belka-linux-x64" >nul
+if errorlevel 1 goto ERR_BUILD_LINUX
 echo [OK] Linux x86_64 binary ready: dist\belka-linux-x64
 
 if "%TARGET_MODE%"=="linux" goto ALL_DONE
 
 :BUILD_ARM64
 echo [*] Checking Rust target aarch64-unknown-linux-musl...
-rustup target add aarch64-unknown-linux-musl >nul 2>nul
+rustup target add aarch64-unknown-linux-musl
+if errorlevel 1 goto ERR_BUILD_ARM64
 
 echo.
 echo ===================================================================
@@ -116,8 +119,9 @@ cargo zigbuild --release --target aarch64-unknown-linux-musl
 if errorlevel 1 goto ERR_BUILD_ARM64
 
 copy /Y "target\aarch64-unknown-linux-musl\release\belka" "dist\belka-linux-arm64" >nul
+if errorlevel 1 goto ERR_BUILD_ARM64
 echo [OK] Linux ARM64 binary ready: dist\belka-linux-arm64
-rem goto ALL_DONE
+if "%TARGET_MODE%"=="arm64" goto ALL_DONE
 
 REM ---------------------------------------------------------------------
 REM Build Android APK (arm64), signed with the key from
@@ -138,14 +142,15 @@ if not exist "android\keystore.properties" if not exist "gui\src-tauri\gen\andro
 
 set "ORG_GRADLE_PROJECT_belkaCompressNative=true"
 
-pushd android
-call gradlew.bat assembleRelease -PbelkaAbis=arm64-v8a
+pushd "%~dp0android" || goto ERR_BUILD_ANDROID
+call ".\gradlew.bat" assembleRelease -PbelkaAbis=arm64-v8a
 set ANDROID_ERR=%errorlevel%
 popd
 if not "%ANDROID_ERR%"=="0" goto ERR_BUILD_ANDROID
 
 for /f "usebackq delims=" %%V in (`powershell -NoProfile -Command "$re = [regex]'(?s)\[workspace\.package\].*?\nversion\s*=\s*\x22([^\x22]*)'; $re.Match([IO.File]::ReadAllText('Cargo.toml')).Groups[1].Value"`) do set "APP_VERSION=%%V"
 copy /Y "android\app\build\outputs\apk\release\app-release.apk" "dist\belka-%APP_VERSION%-arm64.apk" >nul
+if errorlevel 1 goto ERR_BUILD_ANDROID
 echo [OK] Android package ready: dist\belka-%APP_VERSION%-arm64.apk
 goto ALL_DONE
 

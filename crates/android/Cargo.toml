@@ -15,8 +15,8 @@ belka-core.workspace = true
 belka-store.workspace = true
 belka-app.workspace = true
 anyhow.workspace = true
-base64 = "0.22"
-jni = "0.21"
+base64 = "0.23"
+jni = "0.22"
 serde.workspace = true
 serde_json.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread"] }

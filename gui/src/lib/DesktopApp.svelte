@@ -440,10 +440,19 @@
       </div>
     {/each}
   </div>
-  <div class="hints" aria-hidden="true">
-    <span><kbd>Alt+F1</kbd> Левый диск</span><span><kbd>Alt+F2</kbd> Правый диск</span>
-    <span><kbd>F2</kbd> Переименовать</span><span><kbd>F5</kbd> Копировать</span><span><kbd>F7</kbd> Новая папка</span>
-    <span><kbd>Del</kbd> Удалить</span><span><kbd>Tab</kbd> Другая панель</span><span><kbd>F1</kbd> Все клавиши</span>
+  <div class="bottom-actions" role="group" aria-label="Команды файловых панелей">
+    <button class="btn" onclick={() => showDriveMenu("left")}>Alt+F1 Левый диск</button>
+    <button class="btn" onclick={() => showDriveMenu("right")}>Alt+F2 Правый диск</button>
+    <button class="btn" disabled={!pane(activePane)?.canRunFileAction("rename")}
+      onclick={() => pane(activePane)?.runFileAction("rename")}>F2 Переименовать</button>
+    <button class="btn" disabled={!canCopy(activePane) || !pane(activePane)?.getSelection().some((entry) => !entry.icon)}
+      onclick={() => { copySelection(activePane); void focusPane(activePane); }}>F5 Копировать</button>
+    <button class="btn" disabled={!pane(activePane)?.canRunFileAction("mkdir")}
+      onclick={() => pane(activePane)?.runFileAction("mkdir")}>F7 Новая папка</button>
+    <button class="btn" disabled={!pane(activePane)?.canRunFileAction("delete")}
+      onclick={() => pane(activePane)?.runFileAction("delete")}>Del Удалить</button>
+    <button class="btn" onclick={() => focusPane(other(activePane))}>Tab Другая панель</button>
+    <button class="btn" onclick={() => { closeDriveMenu(); shortcuts = true; }}>F1 Все клавиши</button>
   </div>
   {#if notice || busy || info}
     <div class="notice" class:error={!!notice} role={notice ? "alert" : "status"}>
@@ -587,25 +596,17 @@
   }
 
   /* Keys that work in the panes, always in sight. */
-  .hints {
+  .bottom-actions {
     display: flex;
     flex-wrap: wrap;
-    gap: 2px 16px;
-    padding: 3px 12px;
+    gap: 4px;
+    padding: 5px 12px;
     border-top: 1px solid var(--border);
     background: var(--sidebar);
-    color: var(--muted);
-    font-size: 12px;
   }
 
-  .hints kbd {
-    margin-right: 4px;
-    padding: 0 5px;
-    border: 1px solid var(--border);
-    border-radius: 4px;
-    background: var(--surface);
-    color: var(--text);
-    font: inherit;
+  .bottom-actions .btn {
+    padding: 4px 8px;
     font-size: 12px;
   }
 

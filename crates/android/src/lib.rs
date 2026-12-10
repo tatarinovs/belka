@@ -15,7 +15,8 @@ use belka_store::secrets::Secrets;
 use belka_store::tasks::{self, Task, TaskStore};
 use jni::objects::{JClass, JObject, JString, JValue};
 use jni::sys::jstring;
-use jni::JNIEnv;
+use jni::errors::ThrowRuntimeExAndDefault;
+use jni::{jni_sig, jni_str, Env, EnvUnowned};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::path::Path;
@@ -61,11 +62,11 @@ fn core() -> Result<&'static Arc<AppCore>> {
         .context("Belka core is not initialized; call init() first")
 }
 
-fn jstring_to_string(env: &mut JNIEnv, value: &JString) -> String {
-    env.get_string(value).map(Into::into).unwrap_or_default()
+fn jstring_to_string(env: &mut Env, value: &JString) -> String {
+    value.try_to_string(env).unwrap_or_default()
 }
 
-fn to_jstring(env: &mut JNIEnv, value: &str) -> jstring {
+fn to_jstring(env: &mut Env, value: &str) -> jstring {
     env.new_string(value)
         .map(|s| s.into_raw())
         .unwrap_or(std::ptr::null_mut())
@@ -558,139 +559,158 @@ fn dispatch(method: &str, args_json: &str) -> String {
 
 #[no_mangle]
 pub extern "system" fn Java_io_github_tatarinovs_belka_core_BelkaNative_init<'l>(
-    mut env: JNIEnv<'l>,
+    mut env: EnvUnowned<'l>,
     _class: JClass<'l>,
     config_dir: JString<'l>,
     cache_dir: JString<'l>,
 ) {
-    init_logging();
-    let config_dir = jstring_to_string(&mut env, &config_dir);
-    let cache_dir = jstring_to_string(&mut env, &cache_dir);
-    let _ = CORE.get_or_init(|| {
-        let config = Path::new(&config_dir);
-        let cache = Path::new(&cache_dir);
-        let secrets = Secrets::File(config.join("secrets.json"));
-        Arc::new(AppCore::new(config, cache, secrets))
-    });
+    env.with_env(|env| -> jni::errors::Result<_> {
+        init_logging();
+        let config_dir = jstring_to_string(env, &config_dir);
+        let cache_dir = jstring_to_string(env, &cache_dir);
+        let _ = CORE.get_or_init(|| {
+            let config = Path::new(&config_dir);
+            let cache = Path::new(&cache_dir);
+            let secrets = Secrets::File(config.join("secrets.json"));
+            Arc::new(AppCore::new(config, cache, secrets))
+        });
+        Ok(())
+    })
+    .resolve::<ThrowRuntimeExAndDefault>()
 }
 
 #[no_mangle]
 pub extern "system" fn Java_io_github_tatarinovs_belka_core_BelkaNative_call<'l>(
-    mut env: JNIEnv<'l>,
+    mut env: EnvUnowned<'l>,
     _class: JClass<'l>,
     method: JString<'l>,
     args_json: JString<'l>,
 ) -> jstring {
-    let method = jstring_to_string(&mut env, &method);
-    let args_json = jstring_to_string(&mut env, &args_json);
-    let result = dispatch(&method, &args_json);
-    to_jstring(&mut env, &result)
+    env.with_env(|env| -> jni::errors::Result<_> {
+        let method = jstring_to_string(env, &method);
+        let args_json = jstring_to_string(env, &args_json);
+        let result = dispatch(&method, &args_json);
+        Ok(to_jstring(env, &result))
+    })
+    .resolve::<ThrowRuntimeExAndDefault>()
 }
 
 #[no_mangle]
 pub extern "system" fn Java_io_github_tatarinovs_belka_core_BelkaNative_oauthSignIn<'l>(
-    mut env: JNIEnv<'l>,
+    mut env: EnvUnowned<'l>,
     _class: JClass<'l>,
     args_json: JString<'l>,
     opener: JObject<'l>,
 ) -> jstring {
-    #[derive(Deserialize)]
-    #[serde(rename_all = "camelCase")]
-    struct Args {
-        service: Service,
-        custom_app: Option<OAuthApp>,
-        name: String,
-        account_id: Option<String>,
-    }
+    env.with_env(|env| -> jni::errors::Result<_> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Args {
+            service: Service,
+            custom_app: Option<OAuthApp>,
+            name: String,
+            account_id: Option<String>,
+        }
 
-    let args_json = jstring_to_string(&mut env, &args_json);
-    let result = (|| -> Result<String> {
-        let core = core()?;
-        let rt = runtime()?;
-        let args: Args = parse_args(&args_json)?;
-        let jvm = env.get_java_vm().context("Missing JVM handle")?;
-        let opener_ref = env
-            .new_global_ref(opener)
-            .context("Failed to retain UrlOpener")?;
-        let open_url = move |url: &str| -> Result<()> {
-            let mut env = jvm
-                .attach_current_thread()
-                .context("Failed to attach JVM thread")?;
-            let jurl = env.new_string(url).context("Failed to allocate URL string")?;
-            env.call_method(
-                opener_ref.as_obj(),
-                "openUrl",
-                "(Ljava/lang/String;)V",
-                &[JValue::Object(&jurl)],
-            )
-            .context("Failed to open browser for sign-in")?;
-            Ok(())
+        let args_json = jstring_to_string(env, &args_json);
+        let result = (|| -> Result<String> {
+            let core = core()?;
+            let rt = runtime()?;
+            let args: Args = parse_args(&args_json)?;
+            let jvm = env.get_java_vm().context("Missing JVM handle")?;
+            let opener_ref = env
+                .new_global_ref(opener)
+                .context("Failed to retain UrlOpener")?;
+            let open_url = move |url: &str| -> Result<()> {
+                jvm.attach_current_thread_for_scope(|env| -> Result<()> {
+                    let jurl = env.new_string(url).context("Failed to allocate URL string")?;
+                    env.call_method(
+                        &opener_ref,
+                        jni_str!("openUrl"),
+                        jni_sig!((JString) -> ()),
+                        &[JValue::Object(jurl.as_ref())],
+                    )
+                    .context("Failed to open browser for sign-in")?;
+                    Ok(())
+                })
+            };
+            Ok(wrap(rt.block_on(core.oauth_sign_in(
+                args.service,
+                args.custom_app,
+                &args.name,
+                args.account_id.as_deref(),
+                open_url,
+            ))))
+        })();
+
+        let out = match result {
+            Ok(json) => json,
+            Err(err) => err_json(&translate(&format!("{err:#}"))),
         };
-        Ok(wrap(rt.block_on(core.oauth_sign_in(
-            args.service,
-            args.custom_app,
-            &args.name,
-            args.account_id.as_deref(),
-            open_url,
-        ))))
-    })();
-
-    let out = match result {
-        Ok(json) => json,
-        Err(err) => err_json(&translate(&format!("{err:#}"))),
-    };
-    to_jstring(&mut env, &out)
+        Ok(to_jstring(env, &out))
+    })
+    .resolve::<ThrowRuntimeExAndDefault>()
 }
 
 #[no_mangle]
 pub extern "system" fn Java_io_github_tatarinovs_belka_core_BelkaNative_backupRun<'l>(
-    mut env: JNIEnv<'l>,
+    mut env: EnvUnowned<'l>,
     _class: JClass<'l>,
     dir: JString<'l>,
     id: JString<'l>,
 ) -> jstring {
-    init_logging();
-    let (dir, id) = (
-        jstring_to_string(&mut env, &dir),
-        jstring_to_string(&mut env, &id),
-    );
-    if tasks::is_running(&id) {
-        return to_jstring(&mut env, r#"{"busy":true}"#);
-    }
-    let dir = Path::new(&dir);
-    let accounts = AccountStore::new(dir, Secrets::File(dir.join("secrets.json")));
-    let json = match tasks::run_blocking(&TaskStore::new(dir), &accounts, &id) {
-        Ok(mut run) => {
-            run.result.error = run.result.error.as_deref().map(translate);
-            let mut value = serde_json::to_value(&run.result).unwrap_or_default();
-            value["freed_paths"] = json!(run.freed);
-            value.to_string()
+    env.with_env(|env| -> jni::errors::Result<_> {
+        init_logging();
+        let (dir, id) = (
+            jstring_to_string(env, &dir),
+            jstring_to_string(env, &id),
+        );
+        if tasks::is_running(&id) {
+            return Ok(to_jstring(env, r#"{"busy":true}"#));
         }
-        Err(err) if err.is::<tasks::AlreadyRunning>() => r#"{"busy":true}"#.to_string(),
-        Err(err) => json!({ "error": translate(&format!("{err:#}")) }).to_string(),
-    };
-    to_jstring(&mut env, &json)
+        let dir = Path::new(&dir);
+        let accounts = AccountStore::new(dir, Secrets::File(dir.join("secrets.json")));
+        let json = match tasks::run_blocking(&TaskStore::new(dir), &accounts, &id) {
+            Ok(mut run) => {
+                run.result.error = run.result.error.as_deref().map(translate);
+                let mut value = serde_json::to_value(&run.result).unwrap_or_default();
+                value["freed_paths"] = json!(run.freed);
+                value.to_string()
+            }
+            Err(err) if err.is::<tasks::AlreadyRunning>() => r#"{"busy":true}"#.to_string(),
+            Err(err) => json!({ "error": translate(&format!("{err:#}")) }).to_string(),
+        };
+        Ok(to_jstring(env, &json))
+    })
+    .resolve::<ThrowRuntimeExAndDefault>()
 }
 
 #[no_mangle]
 pub extern "system" fn Java_io_github_tatarinovs_belka_core_BelkaNative_backupProgress<'l>(
-    mut env: JNIEnv<'l>,
+    mut env: EnvUnowned<'l>,
     _class: JClass<'l>,
     id: JString<'l>,
 ) -> jstring {
-    let id = jstring_to_string(&mut env, &id);
-    let json = tasks::live(&id)
-        .and_then(|live| serde_json::to_string(&live).ok())
-        .unwrap_or_default();
-    to_jstring(&mut env, &json)
+    env.with_env(|env| -> jni::errors::Result<_> {
+        let id = jstring_to_string(env, &id);
+        let json = tasks::live(&id)
+            .and_then(|live| serde_json::to_string(&live).ok())
+            .unwrap_or_default();
+        Ok(to_jstring(env, &json))
+    })
+    .resolve::<ThrowRuntimeExAndDefault>()
 }
 
 #[no_mangle]
 pub extern "system" fn Java_io_github_tatarinovs_belka_core_BelkaNative_backupCancel<'l>(
-    mut env: JNIEnv<'l>,
+    mut env: EnvUnowned<'l>,
     _class: JClass<'l>,
     id: JString<'l>,
 ) {
-    let id = jstring_to_string(&mut env, &id);
-    tasks::cancel(&id);
+    env.with_env(|env| -> jni::errors::Result<_> {
+        let id = jstring_to_string(env, &id);
+        tasks::cancel(&id);
+        Ok(())
+    })
+    .resolve::<ThrowRuntimeExAndDefault>()
 }

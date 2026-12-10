@@ -514,9 +514,9 @@
           preview(entry);
           break;
         }
-        case "F2": if (selectedEntries.length === 1) startRename(selectedEntries[0]); break;
-        case "Delete": removeSelected(); break;
-        case "F7": newFolder(); break;
+        case "F2": runFileAction("rename"); break;
+        case "Delete": runFileAction("delete"); break;
+        case "F7": runFileAction("mkdir"); break;
         case "ContextMenu": {
           const row = cursor ? grid.querySelector(`[data-path="${CSS.escape(cursor)}"]`) : null;
           const rect = (row ?? grid).getBoundingClientRect();
@@ -532,6 +532,21 @@
 
   const explained = $derived(explainError(error));
   const modifiable = $derived(!!ops && listing !== null && ops.canModify(path));
+
+  export function canRunFileAction(action: "rename" | "delete" | "mkdir") {
+    if (!modifiable || loading || opBusy || renaming) return false;
+    if (action === "mkdir") return true;
+    if (action === "rename") return selectedEntries.length === 1 && !selectedEntries[0].icon;
+    return selectedEntries.some((entry) => !entry.icon);
+  }
+
+  export function runFileAction(action: "rename" | "delete" | "mkdir") {
+    if (!canRunFileAction(action)) return;
+    focus();
+    if (action === "rename") startRename(selectedEntries[0]);
+    else if (action === "delete") void removeSelected();
+    else void newFolder();
+  }
 
   async function operation(label: string, action: () => Promise<void>) {
     opBusy = label;

@@ -838,7 +838,7 @@ pub async fn check_update(current_version: &str) -> AppResult<Option<Update>> {
         browser_download_url: String,
     }
     async {
-        let release: Release = reqwest::Client::builder()
+        let release: Release = belka_core::client::client_builder()
             .user_agent(format!("belka-gui/{current_version}"))
             .timeout(Duration::from_secs(20))
             .build()?

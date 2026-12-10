@@ -36,11 +36,30 @@ pub const MAX_ATTEMPTS: u32 = 5;
 /// large files can legitimately take hours. API calls set [`API_TIMEOUT`] per
 /// request, uploads use [`upload_timeout`].
 pub fn client_builder() -> ClientBuilder {
-    Client::builder()
+    let builder = Client::builder()
         .user_agent(USER_AGENT)
         .connect_timeout(Duration::from_secs(30))
         .tcp_keepalive(Duration::from_secs(30))
-        .pool_idle_timeout(Duration::from_secs(60))
+        .pool_idle_timeout(Duration::from_secs(60));
+    #[cfg(not(windows))]
+    let builder = {
+        static ROOTS: OnceLock<Vec<reqwest::Certificate>> = OnceLock::new();
+        let roots = ROOTS.get_or_init(|| {
+            // Keep the existing ring backend on Android and other non-Windows targets.
+            #[allow(deprecated)]
+            let _ = rustls::crypto::ring::default_provider().install_default();
+            webpki_root_certs::TLS_SERVER_ROOT_CERTS
+                .iter()
+                .map(|cert| {
+                    reqwest::Certificate::from_der(cert).expect("valid Mozilla root certificate")
+                })
+                .collect()
+        });
+        // Keep the bundled roots used before reqwest 0.13. In particular,
+        // Android does not need to initialize a JNI platform verifier.
+        builder.tls_certs_only(roots.iter().cloned())
+    };
+    builder
 }
 
 /// The client with the base settings. It is built once and shared, so all

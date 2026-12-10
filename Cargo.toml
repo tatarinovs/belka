@@ -4,7 +4,7 @@ members = ["crates/core", "crates/store", "crates/app", "crates/android", "crate
 default-members = ["crates/cli"]
 
 [workspace.package]
-version = "1.3.1"
+version = "1.3.2"
 edition = "2021"
 rust-version = "1.89"
 authors = ["Belka Team"]
@@ -15,7 +15,7 @@ belka-store = { path = "crates/store" }
 belka-app = { path = "crates/app" }
 tokio = { version = "1.38", features = ["macros", "rt-multi-thread", "fs", "io-util", "time", "signal"] }
 # TLS is chosen per platform in crates/core.
-reqwest = { version = "0.12", default-features = false, features = ["json", "stream"] }
+reqwest = { version = "0.13", default-features = false, features = ["json", "query", "form", "stream"] }
 bytes = "1"
 async-trait = "0.1"
 serde = { version = "1.0", features = ["derive"] }
