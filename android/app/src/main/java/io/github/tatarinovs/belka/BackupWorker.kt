@@ -27,6 +27,7 @@ import io.github.tatarinovs.belka.core.AndroidPlatform
 import io.github.tatarinovs.belka.core.BackupTask
 import io.github.tatarinovs.belka.core.BelkaNative
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.coroutineScope
@@ -48,6 +49,7 @@ class BackupWorker(context: Context, params: WorkerParameters) : CoroutineWorker
         private const val CHANNEL = "backups"
         private const val PREFS = "backups"
         private const val SCHEDULED = "scheduled"
+        private val nextProgressNotificationId = AtomicInteger(0x30000)
 
         private fun periodic(id: String) = "backup-$id"
 
@@ -116,13 +118,30 @@ class BackupWorker(context: Context, params: WorkerParameters) : CoroutineWorker
     private val id = inputData.getString(KEY_ID).orEmpty()
     private val name = inputData.getString(KEY_NAME).orEmpty()
 
-    /** Each task has its own notification, so parallel runs do not mix. */
-    private val notificationId = 1000 + (id.hashCode() and 0xffff)
+    // Scheduled and manual runs can overlap, including for the same task.
+    private val progressNotificationId = nextProgressNotificationId.getAndIncrement()
+    private val resultNotificationId = 1000 + (id.hashCode() and 0xffff) + 0x10000
+
+    private val notificationManager
+        get() = applicationContext.getSystemService(NotificationManager::class.java)
 
     override suspend fun doWork(): Result {
         if (id.isEmpty()) return Result.failure()
+        val result = try {
+            runBackup()
+        } finally {
+            // Progress is posted directly even when foreground promotion fails.
+            notificationManager.cancel(progressNotificationId)
+        }
+        report(result)
+        return if (needsRetry(result, runAttemptCount)) Result.retry() else Result.success()
+    }
+
+    private suspend fun runBackup(): JSONObject {
         try {
             setForeground(foregroundInfo(""))
+        } catch (e: CancellationException) {
+            throw e
         } catch (_: Exception) {
             // Android 12+ refuses a foreground service to work started in the
             // background; the run goes on until the system stops it, and the
@@ -146,18 +165,16 @@ class BackupWorker(context: Context, params: WorkerParameters) : CoroutineWorker
             ticker.cancel()
             result
         }
-        val result = JSONObject(json)
-        report(result)
-        return if (needsRetry(result, runAttemptCount)) Result.retry() else Result.success()
+        return JSONObject(json)
     }
 
     override suspend fun getForegroundInfo(): ForegroundInfo = foregroundInfo("")
 
     private fun foregroundInfo(progress: String): ForegroundInfo =
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            ForegroundInfo(notificationId, build(progress), ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+            ForegroundInfo(progressNotificationId, build(progress), ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
         } else {
-            ForegroundInfo(notificationId, build(progress))
+            ForegroundInfo(progressNotificationId, build(progress))
         }
 
     private fun openApp(): PendingIntent = PendingIntent.getActivity(
@@ -197,7 +214,7 @@ class BackupWorker(context: Context, params: WorkerParameters) : CoroutineWorker
 
     private fun notify(notification: Notification) {
         try {
-            applicationContext.getSystemService(NotificationManager::class.java).notify(notificationId, notification)
+            notificationManager.notify(progressNotificationId, notification)
         } catch (_: SecurityException) {
             // Notifications are not allowed.
         }
@@ -233,8 +250,7 @@ class BackupWorker(context: Context, params: WorkerParameters) : CoroutineWorker
             .setAutoCancel(true)
             .build()
         try {
-            applicationContext.getSystemService(NotificationManager::class.java)
-                .notify(notificationId + 0x10000, notification)
+            notificationManager.notify(resultNotificationId, notification)
         } catch (_: SecurityException) {
             // Notifications are not allowed.
         }
